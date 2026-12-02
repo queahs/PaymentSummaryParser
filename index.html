@@ -209,6 +209,7 @@ body{ font-variant-numeric:tabular-nums; }
   .chip-label { color: var(--muted); }
   .match-badge { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 6px; font-size: 0.72rem; font-weight: 500; }
   .match-badge.ok  { background: var(--pf-success-bg); border: 1px solid var(--pf-success-border); color: var(--green); }
+  .match-badge.warn { background: var(--pf-warning-bg); border: 1px solid var(--pf-warning-border); color: var(--pf-warning); }
   .match-badge.err { background: var(--pf-error-bg);   border: 1px solid var(--pf-error-border);   color: var(--red); }
   .copy-btn { display: inline-flex; align-items: center; justify-content: center; min-height: var(--pf-btn-h); padding: 0 14px; border-radius: var(--pf-btn-radius); cursor: pointer; font-size: var(--pf-btn-font); font-family: var(--pf-font); font-weight: 500; letter-spacing: 0.02em; transition: background 0.15s, border-color 0.15s; border: 1px solid var(--border2); background: var(--bg2); color: var(--text); }
   .copy-btn:hover { background: var(--bg3); border-color: var(--text); }
@@ -335,7 +336,7 @@ body{ font-variant-numeric:tabular-nums; }
     </div>
 
     <div class="vat-check">
-      <div class="vat-check-title">VAT Check</div>
+      <div class="vat-check-title" id="vat-check-title">VAT Check</div>
       <div class="vat-grid">
         <div class="vat-cell">
           <span class="vat-cell-label" id="vat-our-label">Our VAT (sum of Amount ÷ 6 for 20% rows)</span>
@@ -348,6 +349,20 @@ body{ font-variant-numeric:tabular-nums; }
         <div class="vat-cell">
           <span class="vat-cell-label">Result</span>
           <span class="match-badge" id="vat-badge" style="margin-top:2px;"></span>
+        </div>
+      </div>
+      <div class="vat-grid" id="net-grid" style="display:none; margin-top:0.75rem;">
+        <div class="vat-cell">
+          <span class="vat-cell-label">Our net (Amount less VAT)</span>
+          <span class="vat-cell-value" id="net-ours">—</span>
+        </div>
+        <div class="vat-cell">
+          <span class="vat-cell-label" id="net-src-label">Source net</span>
+          <span class="vat-cell-value" id="net-src">—</span>
+        </div>
+        <div class="vat-cell">
+          <span class="vat-cell-label">Result</span>
+          <span class="match-badge" id="net-badge" style="margin-top:2px;"></span>
         </div>
       </div>
       <div id="vat-warning" style="display:none; margin-top:0.75rem; padding:0.5rem 0.75rem; background:var(--pf-warning-bg); border:1px solid var(--pf-warning-border); border-radius:var(--pf-card-radius); font-size:0.72rem; color:var(--pf-warning);"></div>
@@ -667,8 +682,26 @@ function setChambers(val) {
 })();
 
 // ── Apply format-specific theming ──────────────────────────────────────────
+// Net check row (LEX only for now): hidden until a parser fills it in.
+function showNetCheck(ours, src, srcLabel) {
+  var row = document.getElementById('net-grid');
+  if (ours === null) { row.style.display = 'none'; document.getElementById('vat-check-title').textContent = 'VAT Check'; return; }
+  row.style.display = 'grid';
+  document.getElementById('vat-check-title').textContent = 'VAT & Net Check';
+  document.getElementById('net-src-label').textContent = srcLabel;
+  document.getElementById('net-ours').textContent = fmt(ours);
+  document.getElementById('net-src').textContent  = src !== null ? fmt(src) : 'n/a';
+  var b = document.getElementById('net-badge');
+  if (src === null) { b.textContent = 'Report net not found'; b.className = 'match-badge err'; return; }
+  var ok = Math.abs(ours - src) < 0.15;
+  b.textContent = ok ? '✓ Net matches' : '✗ Difference: ' + fmt(ours - src);
+  b.className = 'match-badge ' + (ok ? 'ok' : 'err');
+}
+
 function applyTheme(format) {
   detectedFormat = format;
+  document.getElementById('net-grid').style.display = 'none';
+  document.getElementById('vat-check-title').textContent = 'VAT Check';
   var isLex   = format === 'lex';
   var isMtd   = format === 'mtd';
   var isBar   = format === 'bar';
@@ -999,6 +1032,9 @@ function parseLexMulti(workbooks, files) {
   parsedRows = [];
   var allSheetTotals = [];
   var lexVatColSum = 0;
+  var lexNetColSum = 0, lexNetFound = true;   // the report's fees (AMOUNT column)
+  var lexTotalAdjDiff = 0;                    // how much rows booked at fees + VAT add to the total
+  var lexTotalAdjCases = [];                  // those rows' case numbers
   var allPsSheetNames = [];
   var allBarristers = [], allPeriods = [];
   var allDuplicateSheets = [];
@@ -1088,6 +1124,9 @@ function parseLexMulti(workbooks, files) {
         sheetDataRows.push({ rawIdx: i, row: row, cidStr: cidStr, netAmt: netAmt, vatAmt: vatAmt, vatPct: vatPct, taxno: taxno });
       }
 
+      if (netAmtC === -1) lexNetFound = false;
+      sheetDataRows.forEach(function(d) { lexNetColSum += (outStart !== -1 && d.rawIdx > outStart ? -1 : 1) * d.netAmt; });
+
       var mergedAsPartner = {}, vatOnlyPairs = {};
       for (var di = 0; di < sheetDataRows.length; di++) {
         var dr = sheetDataRows[di];
@@ -1155,16 +1194,14 @@ function parseLexMulti(workbooks, files) {
               lexVatMismatches.push('Case ' + cidStr + (taxno ? ' (' + taxno + ')' : '') + ', ' + fmtDate(row[receivedC]) + ': fees ' + fmt(dr.netAmt) + ' at 20% = ' + fmt(expVat) + ' VAT, but the report shows ' + fmt(dr.vatAmt) + ' (' + fmt(round2(dr.vatAmt - expVat)) + ' out) and a total of ' + fmt(totalAmt) + '. Check the amount received against the bank.');
             } else if (Math.abs(round2(dr.netAmt + dr.vatAmt) - totalAmt) >= 0.05) {
               // VAT is right but the total isn't fees + VAT (e.g. £1,000 + £200 shown as
-              // £1,000). Split it like a VAT-only adjustment: a 20% line of the report's
-              // VAT × 6 and a Zero Rated line for the rest, so the lines still add up to
-              // the total received and the VAT matches the report's.
+              // £1,000). Book it at fees + VAT, so the net and the VAT match the report's
+              // figures; the total is then that much more than the report's total.
               var sgn = finalAmt < 0 ? -1 : 1;
-              var vatLine = round2(Math.abs(dr.vatAmt) * 6);
-              var restLine = round2(Math.abs(finalAmt) - vatLine);
-              var ref = isOut ? description : taxno;
-              parsedRows.push({ date: fmtDate(row[receivedC]), amount: sgn * vatLine, description: description + ' | 20% VAT portion (VAT £' + Math.abs(dr.vatAmt).toFixed(2) + ' × 6)', taxType: '20% (VAT on Income)', reference: ref, isOut: isOut, rowClass: 'row-vatwarning', totalAdj: true, taxClass: 'blue' });
-              parsedRows.push({ date: fmtDate(row[receivedC]), amount: sgn * restLine, description: description + ' | Zero Rated adjustment: report total £' + Math.abs(finalAmt).toFixed(2) + ' − £' + vatLine.toFixed(2), taxType: 'Zero Rated Income', reference: ref, isOut: isOut, rowClass: 'row-vatwarning', isAdj: true, totalAdj: true, taxClass: 'blue' });
-              lexVatMismatches.push('Case ' + cidStr + (taxno ? ' (' + taxno + ')' : '') + ', ' + fmtDate(row[receivedC]) + ': fees ' + fmt(dr.netAmt) + ' + VAT ' + fmt(dr.vatAmt) + ' = ' + fmt(round2(dr.netAmt + dr.vatAmt)) + ', but the report’s total is ' + fmt(totalAmt) + ' (' + fmt(round2(totalAmt - dr.netAmt - dr.vatAmt)) + ' out). Split into ' + fmt(sgn * vatLine) + ' at 20% (the report’s VAT × 6) and a ' + fmt(sgn * restLine) + ' Zero Rated adjustment, so the total and the VAT both match the report. Check the amount received against the bank.');
+              var gross = round2(Math.abs(dr.netAmt) + Math.abs(dr.vatAmt));
+              parsedRows.push({ date: fmtDate(row[receivedC]), amount: sgn * gross, description: description + ' | booked at fees + VAT (report total £' + Math.abs(finalAmt).toFixed(2) + ')', taxType: '20% (VAT on Income)', reference: isOut ? description : taxno, isOut: isOut, rowClass: 'row-vatwarning', totalAdj: true, taxClass: 'blue' });
+              lexTotalAdjDiff = round2(lexTotalAdjDiff + sgn * gross - finalAmt);
+              lexTotalAdjCases.push(cidStr);
+              lexVatMismatches.push('Case ' + cidStr + (taxno ? ' (' + taxno + ')' : '') + ', ' + fmtDate(row[receivedC]) + ': fees ' + fmt(dr.netAmt) + ' + VAT ' + fmt(dr.vatAmt) + ' = ' + fmt(round2(dr.netAmt + dr.vatAmt)) + ', but the report\u2019s total is ' + fmt(totalAmt) + '. Booked at ' + fmt(sgn * gross) + ' so the net and the VAT match the report; that makes our total ' + fmt(round2(sgn * gross - finalAmt)) + ' more than the report\u2019s. Check the bank received ' + fmt(sgn * gross) + ' (if it only received ' + fmt(totalAmt) + ', the line won\u2019t reconcile).');
               continue;
             }
           }
@@ -1198,12 +1235,23 @@ function parseLexMulti(workbooks, files) {
     vatBadge.className   = 'match-badge ' + (vm ? 'ok' : 'err');
   } else { vatBadge.textContent = 'LEX VAT not found'; vatBadge.className = 'match-badge err'; }
 
+  // Net check: our net (20% rows less their VAT, plus zero-rated rows) against
+  // the report's fees (its AMOUNT column).
+  var ourNet = round2(parsedRows.reduce(function(s,r){ return s + (r.taxType === '20% (VAT on Income)' ? r.amount - round2(r.amount / 6) : r.amount); }, 0));
+  var lexNet = lexNetFound ? round2(lexNetColSum) : null;
+  showNetCheck(ourNet, lexNet, 'LEX net (fees in the report)');
+
   var noVatPctRows    = parsedRows.filter(function(r){ return r.noVatPct && !r.vatOnlyAdj; });
   var vatOnlyAdjRows  = parsedRows.filter(function(r){ return r.vatOnlyAdj; });
   var vatOverrideRows = parsedRows.filter(function(r){ return r.vatOverride; });
   var mergedRows      = parsedRows.filter(function(r){ return r.isMerged; });
   var vatWarn = document.getElementById('vat-warning');
   var warnParts = [];
+  // Rows booked at fees + VAT: the gross total can't match the report, but Box 1 and Box 6 do.
+  if (Math.abs(lexTotalAdjDiff) >= 0.01 && totalPyt !== null) {
+    var grossOurs = round2(parsedRows.reduce(function(s,r){ return s + r.amount; }, 0));
+    warnParts.push('⚠ <strong>The gross total won\u2019t match the payment summary</strong> (ours ' + fmt(grossOurs) + ', payment summary ' + fmt(round2(totalPyt)) + ', ' + fmt(lexTotalAdjDiff) + ' ' + (lexTotalAdjDiff > 0 ? 'more' : 'less') + '), because the payment summary is inconsistent: on case ' + lexTotalAdjCases.join(', case ') + ' its total isn\u2019t its fees + VAT. <strong>IMPORTANTLY, the VAT (Box 1) and the net amount (Box 6) do match the payment summary.</strong>');
+  }
   // Flag files read from "ALL BARRISTERS": normally that sheet covers every
   // barrister in chambers, so more than one barrister on it means other
   // clients' payments are in the list.
@@ -1251,6 +1299,15 @@ function parseLexMulti(workbooks, files) {
   reportCode      = allPsSheetNames.join('_');
 
   renderResults(totalPyt, allPsSheetNames.join(', '), 'Payments Out shown as negative' + (workbooks.length > 1 ? ' · ' + workbooks.length + ' files merged' : ''));
+  // A difference that is exactly the rows booked at fees + VAT: say so on the badge.
+  if (totalPyt !== null && Math.abs(lexTotalAdjDiff) >= 0.01) {
+    var ourTot = round2(parsedRows.reduce(function(s,r){ return s + r.amount; }, 0));
+    if (Math.abs(round2(ourTot - totalPyt) - lexTotalAdjDiff) < 0.02) {
+      var tb = document.getElementById('match-badge');
+      tb.textContent = '⚠ Gross differs by ' + fmt(lexTotalAdjDiff) + ' (payment summary inconsistent) · IMPORTANTLY, VAT (Box 1) and Net (Box 6) match';
+      tb.className = 'match-badge warn';
+    }
+  }
 }
 
 // ════════════════════════════════════════════════════════════════════════════
