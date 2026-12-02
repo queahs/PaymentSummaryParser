@@ -179,11 +179,12 @@ body{ font-variant-numeric:tabular-nums; }
   .drop-label.active { color: var(--accent-text); }
   .drop-hint { font-size: 0.7rem; color: var(--muted2); margin-top: 0.4rem; }
 
-  /* Yes/No question shown before a LEX file is read from its ALL BARRISTERS sheet. */
-  .lex-ask { display: none; background: var(--pf-warning-bg); border: 1px solid var(--pf-warning-border); border-radius: 8px; padding: 0.8rem 1rem; color: var(--text); font-size: 0.8rem; margin-bottom: 1.25rem; }
-  .lex-ask p { margin: 0 0 0.35rem; }
-  .lex-ask .lex-ask-q { font-weight: 600; color: var(--pf-warning); }
-  .lex-ask-btns { display: flex; gap: 8px; margin-top: 0.6rem; flex-wrap: wrap; }
+  /* Yes/No pop-up shown before a LEX file is read from its ALL BARRISTERS sheet. */
+  .lex-ask { position: fixed; inset: 0; margin: auto; height: fit-content; max-height: calc(100vh - 32px); overflow: auto; width: min(480px, calc(100vw - 32px)); padding: 1.25rem 1.4rem 1.1rem; background: var(--bg2); color: var(--text); border: 1px solid var(--border); border-top: 4px solid var(--pf-warning-border); border-radius: var(--pf-card-radius); box-shadow: 0 12px 32px rgba(0,0,0,0.22); font-family: var(--pf-font); font-size: 0.82rem; line-height: 1.5; }
+  .lex-ask::backdrop { background: rgba(30,35,45,0.45); }
+  .lex-ask p { margin: 0 0 0.5rem; }
+  .lex-ask .lex-ask-q { font-size: 1rem; font-weight: 600; color: var(--text); margin-bottom: 0.6rem; }
+  .lex-ask-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 1rem; flex-wrap: wrap; }
   .lex-ask-btns .copy-btn.yes { background: var(--pf-red); border-color: var(--pf-red); color: #fff; font-weight: var(--pf-weight-semibold); }
   .lex-ask-btns .copy-btn.yes:hover { background: var(--pf-red-hover); border-color: var(--pf-red-hover); }
   .error { display: none; background: var(--pf-error-bg); border: 1px solid var(--pf-error-border); border-radius: 8px; padding: 0.8rem 1rem; color: var(--red); font-size: 0.8rem; margin-bottom: 1.25rem; }
@@ -308,14 +309,14 @@ body{ font-variant-numeric:tabular-nums; }
 
   <div class="error" id="err"></div>
 
-  <div class="lex-ask" id="lex-ask" role="alertdialog" aria-labelledby="lex-ask-q">
+  <dialog class="lex-ask" id="lex-ask" role="alertdialog" aria-labelledby="lex-ask-q" aria-describedby="lex-ask-detail">
     <p class="lex-ask-q" id="lex-ask-q">There is no Barrister sheet. Use the ALL BARRISTERS sheet instead?</p>
     <p id="lex-ask-detail"></p>
     <div class="lex-ask-btns">
       <button type="button" class="copy-btn yes" id="lex-ask-yes">Yes, use ALL BARRISTERS</button>
       <button type="button" class="copy-btn" id="lex-ask-no">No</button>
     </div>
-  </div>
+  </dialog>
 
   <div id="results">
     <div class="info-grid" id="info-grid" style="display:none">
@@ -742,7 +743,8 @@ function lexAllBarristerCodes(wb) {
 // ── Yes/No: read a LEX file from its ALL BARRISTERS sheet? ─────────────────
 function hideLexAsk() {
   var box = document.getElementById('lex-ask');
-  if (box) box.style.display = 'none';
+  box.onclose = null;
+  if (box.open) box.close();
 }
 function askUseAllBarristers(names, onYes) {
   var box = document.getElementById('lex-ask');
@@ -755,12 +757,14 @@ function askUseAllBarristers(names, onYes) {
   });
   document.getElementById('lex-ask-detail').innerHTML = lines.join('<br>');
   document.getElementById('results').style.display = 'none';
-  box.style.display = 'block';
-  document.getElementById('lex-ask-yes').onclick = function() { hideLexAsk(); onYes(); };
-  document.getElementById('lex-ask-no').onclick = function() {
+  var no = function() {
     hideLexAsk();
     showErr('Not read: no Barrister sheet in ' + names.map(function(n){ return '“' + n.file + '”'; }).join(', ') + '. Export the barrister\u2019s own Payment Summary from LEX, or upload again and choose Yes to use the ALL BARRISTERS sheet.');
   };
+  document.getElementById('lex-ask-yes').onclick = function() { hideLexAsk(); onYes(); };
+  document.getElementById('lex-ask-no').onclick = no;
+  box.onclose = no;   // Esc counts as No
+  if (!box.open) box.showModal();
   document.getElementById('lex-ask-yes').focus();
 }
 
