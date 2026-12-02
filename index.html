@@ -179,6 +179,13 @@ body{ font-variant-numeric:tabular-nums; }
   .drop-label.active { color: var(--accent-text); }
   .drop-hint { font-size: 0.7rem; color: var(--muted2); margin-top: 0.4rem; }
 
+  /* Yes/No question shown before a LEX file is read from its ALL BARRISTERS sheet. */
+  .lex-ask { display: none; background: var(--pf-warning-bg); border: 1px solid var(--pf-warning-border); border-radius: 8px; padding: 0.8rem 1rem; color: var(--text); font-size: 0.8rem; margin-bottom: 1.25rem; }
+  .lex-ask p { margin: 0 0 0.35rem; }
+  .lex-ask .lex-ask-q { font-weight: 600; color: var(--pf-warning); }
+  .lex-ask-btns { display: flex; gap: 8px; margin-top: 0.6rem; flex-wrap: wrap; }
+  .lex-ask-btns .copy-btn.yes { background: var(--pf-red); border-color: var(--pf-red); color: #fff; font-weight: var(--pf-weight-semibold); }
+  .lex-ask-btns .copy-btn.yes:hover { background: var(--pf-red-hover); border-color: var(--pf-red-hover); }
   .error { display: none; background: var(--pf-error-bg); border: 1px solid var(--pf-error-border); border-radius: 8px; padding: 0.8rem 1rem; color: var(--red); font-size: 0.8rem; margin-bottom: 1.25rem; }
 
   #results { display: none; }
@@ -300,6 +307,15 @@ body{ font-variant-numeric:tabular-nums; }
   </div>
 
   <div class="error" id="err"></div>
+
+  <div class="lex-ask" id="lex-ask" role="alertdialog" aria-labelledby="lex-ask-q">
+    <p class="lex-ask-q" id="lex-ask-q">There is no Barrister sheet. Use the ALL BARRISTERS sheet instead?</p>
+    <p id="lex-ask-detail"></p>
+    <div class="lex-ask-btns">
+      <button type="button" class="copy-btn yes" id="lex-ask-yes">Yes, use ALL BARRISTERS</button>
+      <button type="button" class="copy-btn" id="lex-ask-no">No</button>
+    </div>
+  </div>
 
   <div id="results">
     <div class="info-grid" id="info-grid" style="display:none">
@@ -704,6 +720,49 @@ function lexPaymentSheets(wb) {
   if (wb.Sheets['ALL BARRISTERS'] && sheetHasCaseId(wb, 'ALL BARRISTERS')) return { sheets: ['ALL BARRISTERS'], allBarristers: true };
   return { sheets: [], allBarristers: false };
 }
+// Barrister codes on the ALL BARRISTERS sheet (its BARRISTER column), in order.
+function lexAllBarristerCodes(wb) {
+  var raw = XLSX.utils.sheet_to_json(wb.Sheets['ALL BARRISTERS'], { header: 1, defval: null });
+  var head = -1;
+  for (var i = 0; i < raw.length && head === -1; i++) {
+    if (raw[i] && raw[i].some(function(c){ return typeof c === 'string' && c.toUpperCase().indexOf('CASE ID') !== -1; })) head = i;
+  }
+  if (head === -1) return [];
+  var col = raw[head].findIndex(function(h){ return h && String(h).toUpperCase().trim() === 'BARRISTER'; });
+  if (col === -1) return [];
+  var codes = [];
+  for (var j = head + 1; j < raw.length; j++) {
+    var r = raw[j]; if (!r || !r[0] || !/^\d/.test(String(r[0]).trim())) continue;
+    var code = r[col] ? String(r[col]).trim() : '';
+    if (code && codes.indexOf(code) === -1) codes.push(code);
+  }
+  return codes;
+}
+
+// ── Yes/No: read a LEX file from its ALL BARRISTERS sheet? ─────────────────
+function hideLexAsk() {
+  var box = document.getElementById('lex-ask');
+  if (box) box.style.display = 'none';
+}
+function askUseAllBarristers(names, onYes) {
+  var box = document.getElementById('lex-ask');
+  var esc = function(t){ return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;'); };
+  var lines = names.map(function(n) {
+    var who = n.codes.length > 1
+      ? '<strong>' + n.codes.length + ' barristers (' + esc(n.codes.join(', ')) + ')</strong>: every one of them would be included'
+      : (n.codes.length === 1 ? 'one barrister (' + esc(n.codes[0]) + ')' : 'no barrister codes found');
+    return '“' + esc(n.file) + '” has no sheet for a single barrister. Its ALL BARRISTERS sheet has payments for ' + who + '.';
+  });
+  document.getElementById('lex-ask-detail').innerHTML = lines.join('<br>');
+  document.getElementById('results').style.display = 'none';
+  box.style.display = 'block';
+  document.getElementById('lex-ask-yes').onclick = function() { hideLexAsk(); onYes(); };
+  document.getElementById('lex-ask-no').onclick = function() {
+    hideLexAsk();
+    showErr('Not read: no Barrister sheet in ' + names.map(function(n){ return '“' + n.file + '”'; }).join(', ') + '. Export the barrister\u2019s own Payment Summary from LEX, or upload again and choose Yes to use the ALL BARRISTERS sheet.');
+  };
+  document.getElementById('lex-ask-yes').focus();
+}
 
 // ── Format detection ───────────────────────────────────────────────────────
 function detectFormat(wb) {
@@ -789,6 +848,7 @@ function parseFiles(fileList) {
 
 function parseUniqueFiles(files) {
   document.getElementById('err').style.display = 'none';
+  hideLexAsk();
   var csvFiles = Array.from(files).filter(function(f){ return f.name.toLowerCase().endsWith('.csv'); });
   var xlsFiles = Array.from(files).filter(function(f){ return !f.name.toLowerCase().endsWith('.csv'); });
 
@@ -858,7 +918,7 @@ function parseUniqueFiles(files) {
   });
 }
 
-function processWorkbooks(workbooks, files) {
+function processWorkbooks(workbooks, files, allBarristersOk) {
   var formats = workbooks.map(function(wb, i) {
     var f = detectFormat(wb);
     if (!f) { showErr('Unrecognised file "' + files[i].name + '" — could not detect format (no CASE ID, CASE NO, MATTER ID or Revenue Breakdown header row).'); return null; }
@@ -879,6 +939,18 @@ function processWorkbooks(workbooks, files) {
     var friendlyName = displayNames[format] || (format.charAt(0).toUpperCase() + format.slice(1));
     showErr(friendlyName + ' format only supports a single file at a time.');
     return;
+  }
+
+  // A LEX file with no Barrister sheet: ask before reading ALL BARRISTERS.
+  if (format === 'lex' && !allBarristersOk) {
+    var needAsk = [];
+    workbooks.forEach(function(wb, i) {
+      if (lexPaymentSheets(wb).allBarristers) needAsk.push({ file: files[i] ? files[i].name : 'file ' + (i + 1), codes: lexAllBarristerCodes(wb) });
+    });
+    if (needAsk.length) {
+      askUseAllBarristers(needAsk, function() { processWorkbooks(workbooks, files, true); });
+      return;
+    }
   }
 
   applyTheme(format === 'bstvat' ? 'bst' : format);
@@ -961,19 +1033,8 @@ function parseLexMulti(workbooks, files) {
     // barrister(s) from its BARRISTER column instead (e.g. "KJ").
     var allBarCodes = [];
     if (lexSheets.allBarristers) {
-      var abHead = -1;
-      for (var ai = 0; ai < firstRaw.length && abHead === -1; ai++) {
-        if (firstRaw[ai] && firstRaw[ai].some(function(c){ return typeof c === 'string' && c.toUpperCase().indexOf('CASE ID') !== -1; })) abHead = ai;
-      }
-      var abCol = abHead === -1 ? -1 : firstRaw[abHead].findIndex(function(h){ return h && String(h).toUpperCase().trim() === 'BARRISTER'; });
-      if (abCol !== -1) {
-        for (var aj = abHead + 1; aj < firstRaw.length; aj++) {
-          var ar = firstRaw[aj]; if (!ar || !ar[0] || !/^\d/.test(String(ar[0]).trim())) continue;
-          var code = ar[abCol] ? String(ar[abCol]).trim() : '';
-          if (code && allBarCodes.indexOf(code) === -1) allBarCodes.push(code);
-        }
-        if (allBarCodes.length) wbBarrister = allBarCodes.join(', ');
-      }
+      allBarCodes = lexAllBarristerCodes(wb);
+      if (allBarCodes.length) wbBarrister = allBarCodes.join(', ');
       allBarristersUsed.push({ file: files[wbIdx] ? files[wbIdx].name : '', codes: allBarCodes });
     }
     allBarristers.push(wbBarrister);
@@ -1089,9 +1150,18 @@ function parseLexMulti(workbooks, files) {
               pr.rowClass = 'row-vatwarning';
               lexVatMismatches.push('Case ' + cidStr + (taxno ? ' (' + taxno + ')' : '') + ', ' + fmtDate(row[receivedC]) + ': fees ' + fmt(dr.netAmt) + ' at 20% = ' + fmt(expVat) + ' VAT, but the report shows ' + fmt(dr.vatAmt) + ' (' + fmt(round2(dr.vatAmt - expVat)) + ' out) and a total of ' + fmt(totalAmt) + '. Check the amount received against the bank.');
             } else if (Math.abs(round2(dr.netAmt + dr.vatAmt) - totalAmt) >= 0.05) {
-              // VAT is right but the total isn't fees + VAT (e.g. £1,000 + £200 shown as £1,000).
-              pr.rowClass = 'row-vatwarning';
-              lexVatMismatches.push('Case ' + cidStr + (taxno ? ' (' + taxno + ')' : '') + ', ' + fmtDate(row[receivedC]) + ': fees ' + fmt(dr.netAmt) + ' + VAT ' + fmt(dr.vatAmt) + ' = ' + fmt(round2(dr.netAmt + dr.vatAmt)) + ', but the report’s total is ' + fmt(totalAmt) + ' (' + fmt(round2(totalAmt - dr.netAmt - dr.vatAmt)) + ' out). The total is what’s used here; check the amount received against the bank.');
+              // VAT is right but the total isn't fees + VAT (e.g. £1,000 + £200 shown as
+              // £1,000). Split it like a VAT-only adjustment: a 20% line of the report's
+              // VAT × 6 and a Zero Rated line for the rest, so the lines still add up to
+              // the total received and the VAT matches the report's.
+              var sgn = finalAmt < 0 ? -1 : 1;
+              var vatLine = round2(Math.abs(dr.vatAmt) * 6);
+              var restLine = round2(Math.abs(finalAmt) - vatLine);
+              var ref = isOut ? description : taxno;
+              parsedRows.push({ date: fmtDate(row[receivedC]), amount: sgn * vatLine, description: description + ' | 20% VAT portion (VAT £' + Math.abs(dr.vatAmt).toFixed(2) + ' × 6)', taxType: '20% (VAT on Income)', reference: ref, isOut: isOut, rowClass: 'row-vatwarning', totalAdj: true, taxClass: 'blue' });
+              parsedRows.push({ date: fmtDate(row[receivedC]), amount: sgn * restLine, description: description + ' | Zero Rated adjustment: report total £' + Math.abs(finalAmt).toFixed(2) + ' − £' + vatLine.toFixed(2), taxType: 'Zero Rated Income', reference: ref, isOut: isOut, rowClass: 'row-vatwarning', isAdj: true, totalAdj: true, taxClass: 'blue' });
+              lexVatMismatches.push('Case ' + cidStr + (taxno ? ' (' + taxno + ')' : '') + ', ' + fmtDate(row[receivedC]) + ': fees ' + fmt(dr.netAmt) + ' + VAT ' + fmt(dr.vatAmt) + ' = ' + fmt(round2(dr.netAmt + dr.vatAmt)) + ', but the report’s total is ' + fmt(totalAmt) + ' (' + fmt(round2(totalAmt - dr.netAmt - dr.vatAmt)) + ' out). Split into ' + fmt(sgn * vatLine) + ' at 20% (the report’s VAT × 6) and a ' + fmt(sgn * restLine) + ' Zero Rated adjustment, so the total and the VAT both match the report. Check the amount received against the bank.');
+              continue;
             }
           }
           parsedRows.push(pr);
@@ -2139,7 +2209,8 @@ var dz = document.getElementById('drop-zone');
 dz.addEventListener('dragover',  function(e){ e.preventDefault(); dz.classList.add('dragging'); });
 dz.addEventListener('dragleave', function(){ dz.classList.remove('dragging'); });
 dz.addEventListener('drop', function(e){ e.preventDefault(); dz.classList.remove('dragging'); if(e.dataTransfer.files.length) parseFiles(e.dataTransfer.files); });
-document.getElementById('file-input').addEventListener('change', function(e){ if(e.target.files.length) parseFiles(e.target.files); });
+// Cleared after each pick, so choosing the same file again (e.g. after "No") still reads it.
+document.getElementById('file-input').addEventListener('change', function(e){ if(e.target.files.length) parseFiles(e.target.files); e.target.value = ''; });
 
 </script>
 </body>
