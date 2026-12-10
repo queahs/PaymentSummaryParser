@@ -1344,6 +1344,10 @@ function parseMeridianMulti(workbooks, files) {
         var cell = r[j].trim();
         if (/^barrister\s*:/i.test(cell))  barristerText = cell.replace(/^barrister\s*:\s*/i, '').trim();
         if (/^period\s*:/i.test(cell))     periodText    = cell.replace(/^period\s*:\s*/i,    '').trim();
+        // The taxation report's layout: the label, then the value in a later cell.
+        var next = r.slice(j + 1).find(function(c){ return c != null && String(c).trim() !== ''; });
+        if (/^barrister name\s*:?$/i.test(cell) && next) barristerText = String(next).trim();
+        if (/^report at\s*:?$/i.test(cell) && next && !periodText) periodText = 'to ' + String(next).trim();
       }
     }
     allBarristers.push(barristerText || targetSheet);
@@ -1363,6 +1367,9 @@ function parseMeridianMulti(workbooks, files) {
     var COL_CASENO = colOf('CASE NO'), COL_TITLE = colOf('CASE TITLE'), COL_SOLR = colOf('SOLICITOR');
     var COL_DATE   = colOf('DATE'),    COL_INVNO = colOf('INV NO'),     COL_VATPCT = colOf('%');
     var COL_TOTAL  = colOf('TOTAL PAID');
+    // The taxation report's names for them.
+    if (COL_INVNO === -1) COL_INVNO = colOf('INVOICE NO');
+    if (COL_TITLE === -1) COL_TITLE = colOf('CASE NAME');
     var COL_FEES = -1, COL_EXP = -1, COL_VATFEES = -1, COL_VATEXP = -1;
     var feesOcc = [], expOcc = [];
     headers.forEach(function(h,idx){ if (h === 'FEES') feesOcc.push(idx); if (h === 'EXPENSES') expOcc.push(idx); });
@@ -1370,6 +1377,16 @@ function parseMeridianMulti(workbooks, files) {
     if (expOcc.length  === 0) headers.forEach(function(h,idx){ if (h.indexOf('EXPENSES') !== -1) expOcc.push(idx); });
     if (feesOcc.length >= 2) { COL_FEES = feesOcc[0]; COL_VATFEES = feesOcc[1]; }
     if (expOcc.length  >= 2) { COL_EXP  = expOcc[0];  COL_VATEXP  = expOcc[1]; }
+    // The "Barrister Taxation Report - Payment Summary" layout: Total Paid,
+    // Fees, VAT, Expenses, Exp. VAT, and no VAT % column -- the rate is
+    // worked out from each row's own figures.
+    var noPctCol = COL_VATPCT === -1;
+    if (noPctCol) {
+      if (COL_FEES === -1 && feesOcc.length) COL_FEES = feesOcc[0];
+      if (COL_EXP  === -1 && expOcc.length)  COL_EXP  = expOcc[0];
+      if (COL_VATFEES === -1) COL_VATFEES = headers.findIndex(function(h){ return h === 'VAT' || h === 'FEES VAT'; });
+      if (COL_VATEXP  === -1) COL_VATEXP  = headers.findIndex(function(h){ return /^EXP(ENSES)?\.? VAT$/.test(h); });
+    }
 
     var wbMeridianTotal = null, wbVatFees = null, wbVatExp = null, wbRowsVat = 0;
 
@@ -1403,6 +1420,12 @@ function parseMeridianMulti(workbooks, files) {
       var vatFees  = COL_VATFEES !== -1 && typeof row[COL_VATFEES] === 'number' ? row[COL_VATFEES] : 0;
       var vatExp   = COL_VATEXP  !== -1 && typeof row[COL_VATEXP]  === 'number' ? row[COL_VATEXP]  : 0;
       var totalPaid = COL_TOTAL  !== -1 && typeof row[COL_TOTAL]   === 'number' ? row[COL_TOTAL]   : 0;
+      if (noPctCol) {
+        // A receipt of expenses alone shows 0 under Total Paid.
+        if (totalPaid === 0) totalPaid = round2(fees + vatFees + exps + vatExp);
+        var netPart = Math.abs(fees) + Math.abs(exps);
+        vatPct = netPart > 0 ? Math.round((Math.abs(vatFees) + Math.abs(vatExp)) / netPart * 100) : 0;
+      }
       if (totalPaid === 0) continue;
       wbRowsVat += vatFees + vatExp;
 
